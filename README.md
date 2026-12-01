@@ -1,28 +1,19 @@
 # 无限兽仓 (Pet Warehouse)
 
+[English](README.en.md) | 简体中文
+
 给猎人宠物加一个**数量不限的仓库**。真实兽栏只有 4 格（`MAX_PET_STABLES = 4`，服务端会直接把超限的宠物丢进「无槽位」列表，客户端根本不显示），所以这里不是扩容兽栏，而是在数据库层面把整只宠物搬进独立的表里存着，需要时再搬回来。
 
-收纳和取回都**立刻生效，不用小退**：写库之后调用 `player:ReloadPetStable()`，这是本模块给 [mod-ale](../mod-ale) 加的一个 C++ 绑定（见下面「为什么不用小退」），需要重新编译 worldserver 一次。
+
+## 前提条件
+
+需要修改过的mod-ale提供lua引擎支持：https://github.com/wenzhizhang/mod-ale/tree/petwarehouse
 
 ## 安装
 
-1. 编译带新绑定的 worldserver（只动了 mod-ale 的两个文件，增量编译 + 链接）：
+1. 把 `pet_warehouse.lua` 复制到服务端指定的Lua脚本路径：<ALE.ScriptPath>：
 
-   ```bash
-   cmake --build "D:/Projects/AzerothcoreBuild" --config RelWithDebInfo --target worldserver
-   ```
-
-   产物在 `D:/Projects/AzerothcoreBuild/bin/RelWithDebInfo/worldserver.exe`，关掉服务器后覆盖运行目录里的同名文件（`.pdb` 一起拷，方便看崩溃栈）。
-
-   没有这个绑定的旧可执行文件也能跑脚本——脚本会检测到方法不存在，退回「小退一次」的提示，不会报错。
-
-2. 把 `pet_warehouse.lua` 复制到服务端运行目录的 `lua_scripts/`：
-
-   ```bash
-   cp pet_warehouse.lua "E:/Games/WOW/Servers/azerothcore-wotlk/bin/RelWithDebInfo/lua_scripts/"
-   ```
-
-3. worldserver 控制台执行 `.reload ale`（或重启 worldserver）。看到下面这行就装好了：
+2. worldserver 控制台执行 `.reload ale`（或重启 worldserver）。看到下面这行就装好了：
 
    ```
    >> 无限兽仓：仓库表就绪。说「兽仓」或密语自己「兽仓」打开菜单。
