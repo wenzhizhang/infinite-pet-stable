@@ -69,7 +69,7 @@
 
 ## 为什么仓库必须是单独的表
 
-PoC（见 `.agents/plans/infinite-pet-stable/`）实测结论：`character_pet.slot` 是 `tinyint(3) unsigned`，负数存不进去，而且猎人宠物每次存档都会执行
+PoC（2026-12-01 在 3.3.5a 上实测）结论：`character_pet.slot` 是 `tinyint(3) unsigned`，负数存不进去，而且猎人宠物每次存档都会执行
 
 ```sql
 DELETE FROM character_pet WHERE owner=? AND (slot=0 OR slot>4)
