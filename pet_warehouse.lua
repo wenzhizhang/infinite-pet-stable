@@ -15,8 +15,9 @@
         所以 -1 存不进去。仓库必须是独立的表。
       * character_pet.id 就是 pet_spell / pet_aura / pet_spell_cooldown / character_pet_declinedname
         的关联键，这些子表没有外键级联，整行搬走再搬回来即可完整还原（PoC 实测 17 条技能完好）。
-      * 编号会被复用：ObjectMgr::GeneratePetNumber 只用 character_pet 的 MAX(id) 播种（ObjectMgr.cpp:8139），
-        重启后新宠物可能拿到仓库里已存的编号，所以取出时一律换新 id 并同步迁移子表。
+      * 编号由核心的 ObjectMgr::GeneratePetNumber 发放（它只在启动时用 character_pet 的 MAX(id)
+        播种，之后在内存里自增），所以取出时必须走 player:GeneratePetNumber() 换新 id 并同步迁移子表；
+        自己用 MAX(id)+1 发号会被核心之后发给新宠物并覆盖。
 
     打开方式（任选其一，触发后这条消息不会真的发出去）：
       * 说「兽仓」
@@ -146,6 +147,17 @@ local function ListStablePets(owner)
         until not r:NextRow()
     end
     return out
+end
+
+-- 玩家实际购买的兽栏格数（character.stable_slots，核心的 MaxStabledPets）。
+-- 写进没买的格子后核心不会在兽栏界面显示它，玩家会以为宠物丢了。
+local function MaxStableSlots(owner)
+    local r = Q("SELECT `stable_slots` FROM `characters` WHERE `guid` = ?", owner)
+    local slots = (r and r:GetUInt32(0)) or 0
+    if slots > 4 then
+        slots = 4
+    end
+    return slots
 end
 
 local function ListStashPets(owner)
@@ -375,7 +387,10 @@ function PWS.TakeOut(player, stashId, forceSlot)
 
     local slot
     if forceSlot then
-        if player:GetPet() then
+        -- GetPet() 只看得到世界里的宠物；临时收起（上坐骑等）时 CurrentPet 还在内存里，
+        -- 只查 GetPet() 会写出第二行 slot=0，下一次存档会把其中一只删掉。
+        if player:GetPet() or
+            (player.GetTemporaryUnsummonedPetNumber and player:GetTemporaryUnsummonedPetNumber() ~= 0) then
             return nil, "先收好跟随中的宠物，才能占用槽位 0。"
         end
         if used[forceSlot] then
@@ -383,23 +398,32 @@ function PWS.TakeOut(player, stashId, forceSlot)
         end
         slot = forceSlot
     else
-        for s = 1, 4 do
+        local maxSlots = MaxStableSlots(owner)
+        for s = 1, maxSlots do
             if not used[s] then
                 slot = s
                 break
             end
         end
         if not slot then
-            return nil, "真实兽栏 4 格全满，先腾出一格（把某只再收入仓库就行）。"
+            return nil, string.format("真实兽栏没有空闲格（已购买 %d 格），先购买兽栏格，或取出为跟随宠物。",
+                maxSlots)
         end
     end
 
-    -- 新编号：越过两张表的最大值，避免和重启后被复用的编号相撞
-    local mr = Q("SELECT COALESCE(GREATEST((SELECT MAX(`id`) FROM " .. LIVE.pet ..
-        "), (SELECT MAX(`id`) FROM " .. WH.pet .. ")), 0) + 1")
-    local newId = mr and mr:GetUInt32(0) or 0
-    if newId <= stashId then
-        return nil, "编号分配异常（" .. newId .. "），中止操作，仓库没动。"
+    -- 必须让核心的 ObjectMgr::GeneratePetNumber 发号：它维护自己的内存计数器，
+    -- 用 MAX(id)+1 拿到的号之后会被核心发给新宠物，覆盖刚取出的这一行。
+    if not player.GeneratePetNumber then
+        return nil, "当前 mod-ale 缺少 player:GeneratePetNumber 绑定，无法安全分配宠物编号；请更新 mod-ale。"
+    end
+    local newId = player:GeneratePetNumber()
+    if not newId or newId == 0 then
+        return nil, "核心没有返回可用的宠物编号，中止操作，仓库没动。"
+    end
+    -- 正常情况下不会撞，但旧版脚本可能往 character_pet 里塞过高号。撞上时必须中止，
+    -- 绝不能把已有的那一行当成「写回失败」清掉。
+    if Count("SELECT COUNT(*) FROM " .. LIVE.pet .. " WHERE `id` = ?", newId) > 0 then
+        return nil, "核心分配的编号 " .. newId .. " 已被占用，中止操作，仓库没动。"
     end
 
     Q("INSERT INTO " .. LIVE.pet ..
@@ -410,7 +434,6 @@ function PWS.TakeOut(player, stashId, forceSlot)
         " WHERE `id` = ? AND `owner` = ?", newId, slot, os.time(), stashId, owner)
 
     if Count("SELECT COUNT(*) FROM " .. LIVE.pet .. " WHERE `id` = ? AND `owner` = ? AND `slot` = ?", newId, owner, slot) ~= 1 then
-        PurgeLive(newId, owner)
         return nil, "写回 " .. LIVE.pet .. " 失败，仓库数据保持原样。"
     end
 

@@ -8,6 +8,8 @@ An unlimited **warehouse** for hunter pets. The real stable only has 4 slots (`M
 
 Requires the patched mod-ale that provides the Lua engine support: https://github.com/wenzhizhang/mod-ale/tree/petwarehouse
 
+This version also calls `player:GeneratePetNumber()` (`LuaPlayer::GeneratePetNumber`), so worldserver must be rebuilt from a branch that contains it; otherwise take-out refuses to run and asks for an updated mod-ale.
+
 ## Installation
 
 1. Copy `pet_warehouse.lua` into the Lua script path configured by `ALE.ScriptPath`.
@@ -38,7 +40,8 @@ The menu has two paths:
 
 - **在册宠物 (registered pets)** → pick one → park it. Both the pet following you and the four boxed pets can be parked; the row disappears from `character_pet` immediately, so the pet is gone from the pet bar and the stable UI right away.
 - **我的仓库 (my warehouse)** → pick one → **take out into a free stable slot** / **take out as the following pet (slot 0)** / delete.
-  Taking a pet out writes it back into `character_pet` immediately with **a freshly assigned id** (so a restart reissuing ids can never collide with an archived pet), then refreshes the core's cache: a pet taken out into a box shows up in the stable UI and can be summoned normally; a pet taken out into slot 0 follows you on the spot. Level, talents, spells, action bar and happiness stay exactly as they were when parked.
+  Taking a pet out writes it back into `character_pet` immediately with an id from the core's `ObjectMgr::GeneratePetNumber` (`player:GeneratePetNumber()`), then refreshes the core's cache: a pet taken out into a box shows up in the stable UI and can be summoned normally; a pet taken out into slot 0 follows you on the spot. Level, talents, spells, action bar and happiness stay exactly as they were when parked.
+  Only stable slots the player has actually bought (`characters.stable_slots`) are used, so a pet is never hidden in a slot the stable UI does not show.
 
 The `说明` (help) menu item repeats the rules and the caveats above.
 
@@ -52,6 +55,8 @@ The `说明` (help) menu item repeats the rules and the caveats above.
 - **clears** `CurrentPet` / `StabledPets[]` / `UnslottedPets` before refilling, so a row deleted with SQL cannot stay summonable in memory (this is also what closed the v1 hole where parking a boxed pet and then summoning that box resurrected a spell-less pet); `MaxStabledPets` is preserved;
 - when `summonCurrent` is true, slot 0 holds a pet and no pet is active, it calls `Player::LoadPet()` — the same call the login flow uses;
 - returns how many pets the cache now holds; the script does not depend on it.
+
+The new id for a take-out comes from a second binding, `LuaPlayer::GeneratePetNumber` (registered as `player:GeneratePetNumber()`), which calls `ObjectMgr::GeneratePetNumber()`. `MAX(id) + 1` cannot be used: the core seeds its pet-number counter from `MAX(character_pet.id)` only at startup and then increments it in memory, so a higher id written by the script is later handed to a new pet and `CHAR_REP_CHAR_PET` overwrites the row that was just taken out.
 
 The read uses the string form `CharacterDatabase.Query("... {}", guid)` rather than a prepared statement: the core prepares `CHAR_SEL_CHAR_PETS` as `CONNECTION_ASYNC`, while a synchronous `Query(PreparedStatement*)` requires `CONNECTION_SYNCH`, and changing that would mean patching the core. mod-ah-bot and mod-guildhouse use the same style.
 
@@ -83,7 +88,7 @@ DELETE FROM character_pet WHERE owner=? AND (slot=0 OR slot>4)
   - only `PetType = 1` (hunter pets); temporary summons (`PetType = 0`) are refused;
   - opening the menu and any write are refused while in combat;
   - writes are throttled per player by `PWS.CFG.COOLDOWN` (3 seconds by default), so park/take-out/delete cannot be spam-clicked;
-  - taking a pet out always allocates a new id, so an id never lives in both tables.
+  - a take-out id comes from the core's `GeneratePetNumber`, so a later pet can never overwrite it; if the warehouse already holds the same id, the main menu shows the `异常` (conflict) line.
 - Every statement uses ale's `?` placeholders (auto-escaped); a pet name is never concatenated into SQL.
 - Park/take-out poll with `SELECT SLEEP()` while waiting for the core's asynchronous save to land, blocking the current map thread for at most ~0.6 s; combined with the 3-second throttle the cost is contained.
 

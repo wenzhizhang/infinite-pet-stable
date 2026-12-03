@@ -9,6 +9,8 @@
 
 需要修改过的mod-ale提供lua引擎支持：https://github.com/wenzhizhang/mod-ale/tree/petwarehouse
 
+本版还用到 `player:GeneratePetNumber()`（`LuaPlayer::GeneratePetNumber`），必须用包含该绑定的分支重新编译 worldserver，否则取出菜单会拒绝操作并提示更新 mod-ale。
+
 ## 安装
 
 1. 把 `pet_warehouse.lua` 复制到服务端指定的Lua脚本路径：<ALE.ScriptPath>：
@@ -39,7 +41,8 @@
 
 - **在册宠物** → 选一只 → 收纳。跟随中的和兽栏 4 格里的都能收，收完立刻从 `character_pet` 消失，宠物栏/兽栏界面里那只就不见了。
 - **我的仓库** → 选一只 → **取出到空闲兽栏格** / **取出为跟随宠物（槽 0）** / 删除。
-  取出会立刻写回 `character_pet` 并**分配一个新编号**（避开重启后编号复用撞上仓库里的存档），然后刷新核心缓存：取到兽栏格的马上就能在兽栏界面看到并召唤；取到槽 0 的直接跟出来。等级、天赋、技能、动作条、快乐值保持收纳时的状态。
+  取出会立刻写回 `character_pet`，编号由核心的 `ObjectMgr::GeneratePetNumber` 发放（`player:GeneratePetNumber()`），然后刷新核心缓存：取到兽栏格的马上就能在兽栏界面看到并召唤；取到槽 0 的直接跟出来。等级、天赋、技能、动作条、快乐值保持收纳时的状态。
+  只会写进玩家**已经购买**的兽栏格（`characters.stable_slots`），不会把宠物塞进没买的格子导致兽栏界面看不见。
 
 `说明` 菜单项会把上面的规则和坑重复一遍。
 
@@ -53,6 +56,8 @@
 - **先清空** `CurrentPet` / `StabledPets[]` / `UnslottedPets` 再回填，这样被 SQL 删掉的行不会留在内存里被召唤回来（v1 的那个「收纳兽栏格后小退前召唤会复活无技能宠物」的坑就是这么填掉的）；`MaxStabledPets` 原样保留；
 - `summonCurrent` 为真且槽 0 有宠物、身边没宠物时调 `Player::LoadPet()`，等价于登录流程里的召唤；
 - 返回缓存里的宠物条数，脚本不依赖它。
+
+取回时的新编号来自另一个绑定 `LuaPlayer::GeneratePetNumber`（注册为 `player:GeneratePetNumber()`），内部直接调用 `ObjectMgr::GeneratePetNumber()`。不能再用 `MAX(id)+1`：核心的编号计数器只在启动时用 `MAX(character_pet.id)` 播种，之后在内存里自增；脚本自己插进去的高号会被核心之后发给新宠物，然后 `CHAR_REP_CHAR_PET` 直接覆盖掉刚取出的那一行。
 
 用 `CharacterDatabase.Query("... {}", guid)` 的字符串形式而不是 prepared statement：核心的 `CHAR_SEL_CHAR_PETS` 预备成 `CONNECTION_ASYNC`，同步 `Query(PreparedStatement*)` 要求 `CONNECTION_SYNCH`，动它就得改核心；modules 里 mod-ah-bot / mod-guildhouse 都是这个写法。
 
@@ -84,7 +89,7 @@ DELETE FROM character_pet WHERE owner=? AND (slot=0 OR slot>4)
   - 只认 `PetType = 1`（猎人宠物），临时召唤物（`PetType = 0`）直接拒绝；
   - 战斗中拒绝打开菜单和任何写操作；
   - 两次写操作之间 `PWS.CFG.COOLDOWN`（默认 3 秒）节流，收纳/取出/删除都不允许连点；
-  - 取出必然换新编号，`id` 不会同时在两张表里留着。
+  - 取出的编号由核心的 `GeneratePetNumber` 发放，不会被之后生成的新宠物覆盖；万一仓库里已有同号，主菜单会显示「异常」提示。
 - 所有 SQL 只用 ale 的 `?` 占位（自动转义），宠物名永远不会拼进语句。
 - 收纳/取出会 `SELECT SLEEP()` 轮询等待核心的异步存档落地，最坏约阻塞当前地图线程 0.6 秒；配合 3 秒节流，代价可控。
 
